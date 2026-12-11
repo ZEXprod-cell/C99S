@@ -1,0 +1,65 @@
+// seam.C9S — политика «тяжёлого кадра» для плеера C9S Wallpaper.
+//
+// Замер живого кэша f8c7f88006b883e7.c9v (2560x1440, 340 записей):
+//   запись №1  (старт)          641 КБ / 14 400 тайлов = 100 % кадра
+//   записи №2..339 (обычные)     31 КБ /    370 тайлов = 2,6 %
+//   запись №340 (стык петли)    374 КБ /  3 041 тайл   = 21,1 %
+//
+// Тяжёлый кадр не влезает в один период 33,3 мс и срывает следующий,
+// поэтому рывок растягивается на два кадра. Здесь решается, сколько
+// периодов отдать кадру, чтобы рывок остался ровно одним.
+//
+// ВАЖНО про этот компилятор (Linux-сборка c99s 157 408 Б):
+//   if не может стоять перед другими операторами в блоке — только
+//   последним, иначе P0024. Поэтому все функции написаны «хвостовым if».
+//   Проверено: a1/a2/a5 падают, t6 (if/else последним) — собирается.
+
+fn seam_heavy_limit(tiles_total: i32) -> i32 {
+    let mut limit: i32 = 1;
+    if tiles_total <= 0 {
+        return 1;
+    } else {
+        limit = tiles_total / 8;
+        if limit < 1 {
+            return 1;
+        } else {
+            return limit;
+        }
+    }
+}
+
+fn seam_is_heavy(tiles_changed: i32, tiles_total: i32) -> i32 {
+    if tiles_total <= 0 {
+        return 0;
+    } else {
+        if tiles_changed > seam_heavy_limit(tiles_total) {
+            return 1;
+        } else {
+            return 0;
+        }
+    }
+}
+
+// Сколько периодов дать кадру. base = 1 (обычный бюджет).
+fn seam_periods(tiles_changed: i32, tiles_total: i32, base: i32) -> i32 {
+    // ограничение снизу делаем while, а не if: этот парсер не терпит
+    // два if подряд (второй обязан быть последним оператором блока)
+    let mut p: i32 = base;
+    while p < 1 {
+        p = 1;
+    }
+    if seam_is_heavy(tiles_changed, tiles_total) != 0 {
+        return p + 1;
+    } else {
+        return p;
+    }
+}
+
+// Сколько лишних миллисекунд сознательно отдаём кадру.
+fn seam_extra_ms(tiles_changed: i32, tiles_total: i32, period_ms: i32) -> i32 {
+    if seam_is_heavy(tiles_changed, tiles_total) != 0 {
+        return period_ms;
+    } else {
+        return 0;
+    }
+}

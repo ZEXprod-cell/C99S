@@ -1,0 +1,39 @@
+// C99S compiler-known stdlib signature catalogue (declarations only).
+// This declaration catalogue documents the checker signatures currently encoded in compiler/typecheck/typecheck.c.
+namespace std::io {
+  fn stdout() -> Stdout;
+  fn stderr() -> Stderr;
+  fn Stdout::write_all(&self, bytes: &[u8]) -> Result<(), IoError>;
+}
+namespace std::fs {
+  fn read_text(ctx: Context, path: &str, enc: &str) -> Result<String, FsError>;
+  fn write_text(ctx: Context, path: &str, text: &str, enc: &str) -> Result<(), FsError>;
+}
+namespace std::process {
+  fn run(cap: ProcessCapability, cmd: &str, args: Array<&str>) -> Result<ProcessOutput, ProcessError>;
+}
+struct ProcessOutput { stdout: String, exit_code: i32 }
+namespace std::string {
+  fn String::from(value: &str) -> String;
+  fn String::lines(&self) -> LinesIter;
+  fn String::trim(&self) -> &str;
+}
+namespace std::array {
+  fn Array<T>::new() -> Array<T>;
+  fn Array<T>::push(&mut self, value: T);
+  fn Iter<T>::collect<C>(&self) -> C;
+}
+namespace std::option { fn Option::Some<T>(value: T) -> Option<T>; fn Option::None<T>() -> Option<T>; }
+namespace std::result { fn Result::Ok<T,E>(value: T) -> Result<T,E>; fn Result::Err<T,E>(error: E) -> Result<T,E>; }
+namespace std::task { fn spawn<T>(f: async fn() -> T) -> Task<T>; fn Task<T>::join(&self) -> T; fn Task<T>::cancel(&self); }
+namespace std::gc { fn Gc<T>::new(value: T) -> Gc<T>; fn Gc<T>::borrow(&self) -> GcRef<T>; fn Gc<T>::borrow_mut(&self) -> GcRefMut<T>; }
+struct Client;
+impl Client { fn get(&self, url: Url) -> async Result<Response,HttpError>; }
+struct Response { title: String }
+impl Response { fn text(&self) -> async Result<String,HttpError>; }
+struct Browser;
+impl Browser { fn connect(cap: BrowserCapability, endpoint: &str) -> async Result<Browser,Error>; fn new_page(&self) -> async Result<Page,Error>; }
+struct Page;
+impl Page { fn goto(&mut self, url: &str) -> async Result<(),Error>; fn title(&self) -> async Result<String,Error>; }
+struct Context;
+struct CStr;

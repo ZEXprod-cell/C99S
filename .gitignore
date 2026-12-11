@@ -1,0 +1,62 @@
+# --- Secrets / credentials (never commit) ---
+.env
+.env.*
+api_keys.json
+*api_key*
+*apikey*
+*cookie*
+auth_cookie*
+*.pem
+*.key
+*.pfx
+*.p12
+
+# --- Binaries and build artifacts ---
+*.exe
+*.exe.*
+*.dll
+*.o
+*.obj
+*.pdb
+*.lib
+*.a
+*.so
+*.dylib
+build/
+bake_gen.c
+/c99s
+
+# --- Generated / runtime data ---
+.c99s/
+cache/
+*.c9v
+thumbnails/
+*.bmp
+*.log
+*.zip
+/wallpaper.txt
+/c99s-check.zip.txt
+/c99s_delivery.zip
+video_input.*
+
+# --- Media / heavy assets ---
+*.mp4
+*.mkv
+*.avi
+*.wmv
+*.mov
+*.wav
+*.mp3
+models/
+
+# --- Backups ---
+*.bak*
+*.orig
+*.rej
+
+# --- IDE / OS noise ---
+.vscode/
+.idea/
+node_modules/
+Thumbs.db
+desktop.ini

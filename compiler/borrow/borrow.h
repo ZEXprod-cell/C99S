@@ -1,0 +1,16 @@
+#ifndef C99S_BORROW_H
+#define C99S_BORROW_H
+#include "../parser/parser.h"
+typedef enum {
+ E_BORROW_OK = 0,
+ E_BORROW_USE_AFTER_MOVE,
+ E_BORROW_CONFLICT_MUT_IMMUT,
+ E_BORROW_DOUBLE_MUT,
+ E_BORROW_RETURN_REF_TO_LOCAL,
+ E_BORROW_MOVE_IN_LOOP,
+ E_BORROW_MOVE_IN_MATCH,
+ E_BORROW_USE_IN_MATCH_AFTER_MOVE,
+ E_BORROW_AMBIGUOUS_LIFETIME
+} BorrowErrorCode;
+int borrow_check(AstNode *root, Diagnostic *err);
+#endif

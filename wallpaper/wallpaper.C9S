@@ -1,0 +1,1097 @@
+// ============================================================================
+// C99S Wallpaper Engine - M1 (Production, ffmpeg-free)
+// Pure C99S software-rendered live wallpaper. Video decoded exclusively via
+// Media Foundation (wmf_reader.c). No ffmpeg / ffprobe dependency.
+//
+// Pipeline:
+//   malloc framebuffer -> per-pixel procedural scene -> c99s_win_present
+//   -> embed HWND into Explorer's WorkerW (behind desktop icons)
+//
+// Video mode: MP4/MOV/M4V/AVI/WMV decoded by WMF as RGB32 frames, presented
+// with StretchDIBits. Frame pacing aligned to DWM compositor VSync.
+//
+// Build: see build_mingw.cmd
+// Stop:   Esc
+// ============================================================================
+
+extern "C" {
+    // C99S runtime (runtime/c99s_rt.c)
+    fn c99s_win_open(title: &str, width: i32, height: i32, scale: i32);
+    fn c99s_win_poll() -> i32;
+    fn c99s_win_key(vk: i32) -> i32;
+    fn c99s_time_ms() -> i32;
+    fn c99s_sleep(ms: i32);
+    fn c99s_save_bmp(filename: &str, pixels: *mut u32, width: i32, height: i32);
+
+    // libc
+    fn malloc(size: i32) -> *mut c_void;
+    fn free(p: *mut c_void);
+    fn CreateFileA(filename: &str, access: u32, share: u32, sec: *mut c_void, disposition: u32, flags: u32, template: *mut c_void) -> *mut c_void;
+    fn WriteFile(handle: *mut c_void, buffer: &str, len: u32, written: *mut u32, overlapped: *mut c_void) -> i32;
+    fn CloseHandle(handle: *mut c_void) -> i32;
+    fn GetFileAttributesA(name: &str) -> i32;
+    fn SetProcessDPIAware() -> i32;
+    fn CreateMutexA(attrs: *mut c_void, initial_owner: i32, name: &str) -> *mut c_void;
+    fn GetLastError() -> u32;
+    fn MessageBoxA(hwnd: *mut c_void, text: &str, caption: &str, box_type: u32) -> i32;
+    fn GetModuleFileNameA(module: *mut c_void, filename: *mut u8, size: u32) -> u32;
+    fn SetCurrentDirectoryA(path: *mut u8) -> i32;
+    fn lstrlenA(s: &str) -> i32;
+
+    // Video: Media Foundation (WMF) decoder - the only decoder, no ffmpeg
+    fn wmf_reader_create(filepath: &str, target_w: i32, target_h: i32) -> *mut c_void;
+    fn wmf_reader_start(wr: *mut c_void);
+    fn wmf_reader_wait_frame(wr: *mut c_void, inout_frame: *mut *mut u8, timeout_ms: i32) -> i32;
+    fn wmf_reader_is_eof(wr: *mut c_void) -> i32;
+    fn wmf_reader_destroy(wr: *mut c_void);
+    fn wmf_reader_get_dimensions(wr: *mut c_void, out_w: *mut i32, out_h: *mut i32) -> i32;
+    fn wmf_reader_is_bottom_up(wr: *mut c_void) -> i32;
+    fn wmf_reader_get_fps(wr: *mut c_void) -> f64;
+
+    // baked cache playback
+    fn lstrcpyA(dst: *mut u8, src: &str) -> *mut u8;
+    fn lstrcatA(dst: *mut u8, src: &str) -> *mut u8;
+    fn ReadFile(handle: *mut c_void, buffer: *mut u8, len: u32, read: *mut u32, overlapped: *mut c_void) -> i32;
+    fn GetFileSizeEx(handle: *mut c_void, size: *mut i64) -> i32;
+    fn SetFilePointerEx(handle: *mut c_void, distance: i64, new_pos: *mut i64, method: u32) -> i32;
+
+    // Parallel sliced tile codec (tile_codec.c, format v2/v3/v4)
+    fn c9v_dec_new(w: i32, h: i32, qstep: i32) -> *mut c_void;
+    fn c9v_dec_free(d: *mut c_void);
+    fn c9v_dec_set_version(d: *mut c_void, version: i32);
+    fn c9v_dec_record(d: *mut c_void, body: *const u8, size: i32, count: i32, fb: *mut u32, rowmin: *mut i32, rowmax: *mut i32) -> i32;
+    fn seam_is_heavy(tiles_changed: i32, tiles_total: i32) -> i32;
+
+    // DIBSection presentation, QPC pacing, and multi-threaded dithered aurora (gfx_present.c)
+    fn gfx_surface_create(w: i32, h: i32) -> *mut c_void;
+    fn gfx_surface_destroy(s: *mut c_void);
+    fn gfx_surface_pixels(s: *mut c_void) -> *mut u32;
+    fn gfx_surface_present_tiles(s: *mut c_void, hwnd: *mut c_void, smin: *const i32, smax: *const i32, tiles_x: i32, tiles_y: i32, tile_sz: i32, full: i32);
+    fn gfx_dbg_idx(a: i32, b: i32);
+    fn gfx_copy_px(dst: *mut u32, src: *const u32, n: i32);
+    fn gfx_mix_px(dst: *mut u32, cur: *const u32, snap: *const u32, n: i32, num: i32, den: i32);
+    fn gfx_surface_present_full(s: *mut c_void, hwnd: *mut c_void);
+    fn gfx_qpc_us() -> i64;
+    fn gfx_aurora_create(w: i32, h: i32) -> *mut c_void;
+    fn gfx_aurora_destroy(a: *mut c_void);
+    fn gfx_aurora_render(a: *mut c_void, fb: *mut u32, anim_time: f64);
+
+    // GDI presentation (for live WMF pointer frames)
+    fn GetDC(hwnd: *mut c_void) -> *mut c_void;
+    fn ReleaseDC(hwnd: *mut c_void, hdc: *mut c_void) -> i32;
+    fn GetClientRect(hwnd: *mut c_void, rect: *mut i32) -> i32;
+    fn StretchDIBits(hdc: *mut c_void, x_dst: i32, y_dst: i32, w_dst: i32, h_dst: i32, x_src: i32, y_src: i32, w_src: i32, h_src: i32, bits: *mut u32, bmi: *mut u32, usage: u32, rop: u32) -> i32;
+    fn SetStretchBltMode(hdc: *mut c_void, mode: i32) -> i32;
+    fn SetBrushOrgEx(hdc: *mut c_void, x: i32, y: i32, prev: *mut c_void) -> i32;
+    fn SetLayeredWindowAttributes(hwnd: *mut c_void, color_key: u32, alpha: u8, flags: u32) -> i32;
+
+    // Timer & Power / fullscreen detection
+    fn timeBeginPeriod(uPeriod: i32) -> i32;
+    fn GetCurrentThread() -> *mut c_void;
+    fn SetThreadPriority(h: *mut c_void, nPriority: i32) -> i32;
+    fn timeEndPeriod(uPeriod: i32) -> i32;
+    fn GetSystemPowerStatus(status: *mut u32) -> i32;
+
+    // Win32 (c99s links user32/gdi32/shell32/powrprof/dwmapi)
+    fn GetShellWindow() -> *mut c_void;
+    fn GetForegroundWindow() -> *mut c_void;
+    fn GetWindowRect(hwnd: *mut c_void, rect: *mut i32) -> i32;
+    fn FindWindowA(class_name: &str, window_name: &str) -> *mut c_void;
+    fn FindWindowExA(parent: *mut c_void, child_after: *mut c_void, class_name: &str, window_name: &str) -> *mut c_void;
+    fn SetParent(child: *mut c_void, new_parent: *mut c_void) -> *mut c_void;
+    fn GetParent(hwnd: *mut c_void) -> *mut c_void;
+    fn GetWindow(hwnd: *mut c_void, cmd: u32) -> *mut c_void;
+    fn GetWindowLongA(hwnd: *mut c_void, index: i32) -> i32;
+    fn SetWindowLongA(hwnd: *mut c_void, index: i32, new_long: i32) -> i32;
+    fn SetWindowPos(hwnd: *mut c_void, insert_after: *mut c_void, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> i32;
+    fn ShowWindow(hwnd: *mut c_void, cmd: i32) -> i32;
+    fn IsWindow(hwnd: *mut c_void) -> i32;
+    fn IsWindowVisible(hwnd: *mut c_void) -> i32;
+    fn GetSystemMetrics(index: i32) -> i32;
+    fn SendMessageTimeoutA(hwnd: *mut c_void, msg: u32, wparam: usize, lparam: i64, flags: u32, timeout: u32, result: *mut c_void) -> i64;
+    fn SetThreadExecutionState(flags: u32) -> u32;
+}
+
+// Build a top-down 32-bit BITMAPINFOHEADER (+ one empty color entry).
+fn make_bmi(w: i32, h: i32) -> *mut u32 {
+    let p: *mut u32 = malloc(44);
+    let mut i: i32 = 0;
+    while i < 11 { p[i] = 0; i += 1; }
+    p[0] = 40;
+    p[1] = w as u32;
+    p[2] = (0 - h) as u32;
+    p[3] = 0x00200001; // biPlanes = 1, biBitCount = 32
+    return p;
+}
+
+// Draw the software framebuffer into an HWND using a fresh DC.
+fn present_frame(hwnd: *mut c_void, rc: *mut i32, bmi: *mut u32, fb: *mut u32, src_w: i32, src_h: i32) {
+    let got: i32 = GetClientRect(hwnd, rc);
+    if got == 0 { return; }
+    let dst_w: i32 = rc[2] - rc[0];
+    let dst_h: i32 = rc[3] - rc[1];
+    if dst_w <= 0 || dst_h <= 0 { return; }
+    let dc: *mut c_void = GetDC(hwnd);
+    if dc == 0 as *mut c_void { return; }
+    let null: *mut c_void = 0 as *mut c_void;
+    SetStretchBltMode(dc, 3); // COLORONCOLOR
+    SetBrushOrgEx(dc, 0, 0, null);
+    StretchDIBits(dc, 0, 0, dst_w, dst_h, 0, 0, src_w, src_h, fb, bmi, 0, 0x00CC0020);
+    ReleaseDC(hwnd, dc);
+}
+
+// ----------------------------------------------------------------------------
+// Desktop embedding (Windows WorkerW trick)
+// ----------------------------------------------------------------------------
+fn log_line(msg: &str, len: i32) {
+    let null: *mut c_void = 0 as *mut c_void;
+    // FILE_APPEND_DATA=0x00000004, SHARE_READ|WRITE=3, OPEN_ALWAYS=4, NORMAL=128
+    let f: *mut c_void = CreateFileA("wallpaper.log", 0x00000004, 3, null, 4, 128, null);
+    if f == 0 as *mut c_void { return; }
+    let written: *mut u32 = malloc(4);
+    WriteFile(f, msg, len as u32, written, null);
+    free(written);
+    CloseHandle(f);
+}
+
+fn log_reset() {
+    let null: *mut c_void = 0 as *mut c_void;
+    let f: *mut c_void = CreateFileA("wallpaper.log", 0x40000000, 3, null, 2, 128, null);
+    if f != 0 as *mut c_void { CloseHandle(f); }
+}
+
+fn log_msg(msg: &str) {
+    log_line(msg, lstrlenA(msg));
+}
+
+fn set_exe_dir() {
+    let buf: *mut u8 = malloc(1024);
+    let n: i32 = GetModuleFileNameA(0 as *mut c_void, buf, 1024) as i32;
+    if n <= 0 { return; }
+    let mut i: i32 = n - 1;
+    while i >= 0 {
+        if (buf[i] as i32) == 92 {
+            buf[i] = 0;
+            SetCurrentDirectoryA(buf);
+            return;
+        }
+        i -= 1;
+    }
+}
+
+fn embed_desktop(hwnd: *mut c_void) -> i32 {
+    log_line("embed: begin\n", 13);
+    if hwnd == 0 as *mut c_void || IsWindow(hwnd) == 0 {
+        log_line("embed: own window not found\n", 28);
+        return 0;
+    }
+    let shell: *mut c_void = GetShellWindow();
+    if shell == 0 as *mut c_void { shell = FindWindowA("Progman", ""); }
+    if shell == 0 as *mut c_void {
+        log_line("embed: shell/progman not found\n", 31);
+        return 0;
+    }
+    let null: *mut c_void = 0 as *mut c_void;
+    let sw: i32 = GetSystemMetrics(0);
+    let sh: i32 = GetSystemMetrics(1);
+
+    // Windows 11 24H2+ raised desktop: wParam=0xD, lParam=0x1 spawns WorkerW
+    SendMessageTimeoutA(shell, 0x052C, 0xD, 1, 0, 1000, null);
+
+    let defview: *mut c_void = FindWindowExA(shell, null, "SHELLDLL_DefView", "");
+    let mut worker: *mut c_void = FindWindowExA(shell, null, "WorkerW", "");
+    if worker == null {
+        SendMessageTimeoutA(shell, 0x052C, 0, 0, 0, 1000, null);
+        worker = FindWindowExA(shell, null, "WorkerW", "");
+    }
+
+    if defview != null {
+        log_line("embed: Win11 raised layered branch\n", 35);
+        ShowWindow(hwnd, 0);
+        SetWindowLongA(hwnd, -16, 0x50000000);   // WS_CHILD | WS_VISIBLE
+        SetWindowLongA(hwnd, -20, 0x08080020);   // LAYERED | NOACTIVATE | TRANSPARENT
+        SetParent(hwnd, shell);
+        SetLayeredWindowAttributes(hwnd, 0, 255, 2);
+        SetWindowPos(hwnd, defview, 0, 0, sw, sh, 0x30);
+        if worker != null {
+            SetWindowPos(worker, hwnd, 0, 0, 0, 0, 0x13);
+        }
+        ShowWindow(hwnd, 5);
+        if IsWindow(hwnd) != 0 && GetParent(hwnd) == shell {
+            log_line("embed: parented ok\n", 19);
+            return 1;
+        }
+        log_line("embed: SetParent failed\n", 24);
+        return 0;
+    }
+
+    // Classic layout
+    let mut host: *mut c_void = null;
+    let mut hit: *mut c_void = null;
+    while hit == null {
+        host = FindWindowExA(null, host, "WorkerW", "");
+        if host == null { break; }
+        let dv: *mut c_void = FindWindowExA(host, null, "SHELLDLL_DefView", "");
+        if dv != null { hit = FindWindowExA(null, host, "WorkerW", ""); break; }
+    }
+    if hit == null {
+        log_line("embed: no wallpaper layer found\n", 32);
+        return 0;
+    }
+    log_line("embed: classic WorkerW branch\n", 30);
+    ShowWindow(hwnd, 0);
+    SetWindowLongA(hwnd, -16, 0x50000000);
+    SetWindowLongA(hwnd, -20, 0x08080020);
+    SetParent(hwnd, hit);
+    SetLayeredWindowAttributes(hwnd, 0, 255, 2);
+    SetWindowPos(hwnd, null, 0, 0, sw, sh, 0x34);
+    ShowWindow(hwnd, 5);
+    if IsWindow(hwnd) != 0 && GetParent(hwnd) == hit {
+        log_line("embed: parented ok\n", 19);
+        return 1;
+    }
+    log_line("embed: SetParent failed\n", 24);
+    return 0;
+}
+
+fn reassert_embed(hwnd: *mut c_void) -> i32 {
+    let null: *mut c_void = 0 as *mut c_void;
+    let shell: *mut c_void = GetShellWindow();
+    if shell == null { return 0; }
+    if IsWindow(hwnd) == 0 { return 0; }
+    if GetParent(hwnd) != shell { return embed_desktop(hwnd); }
+    let defview: *mut c_void = FindWindowExA(shell, null, "SHELLDLL_DefView", "");
+    if defview == null { return 0; }
+    let below_icons: *mut c_void = GetWindow(defview, 2);
+    if below_icons != hwnd {
+        let sw: i32 = GetSystemMetrics(0);
+        let sh: i32 = GetSystemMetrics(1);
+        SetWindowPos(hwnd, defview, 0, 0, sw, sh, 0x30);
+    }
+    let worker: *mut c_void = FindWindowExA(shell, null, "WorkerW", "");
+    if worker != null {
+        let below_us: *mut c_void = GetWindow(hwnd, 2);
+        if below_us != worker {
+            SetWindowPos(worker, hwnd, 0, 0, 0, 0, 0x13);
+        }
+    }
+    return 1;
+}
+
+// ----------------------------------------------------------------------------
+// Video: Media Foundation (WMF) decoder - the only decoder, no ffmpeg
+// ----------------------------------------------------------------------------
+fn find_video() -> i32 {
+    if GetFileAttributesA("video_input.mp4") != -1  { return 1; }
+    if GetFileAttributesA("video_input.mov")  != -1  { return 2; }
+    if GetFileAttributesA("video_input.m4v")  != -1  { return 3; }
+    if GetFileAttributesA("video_input.avi")  != -1  { return 4; }
+    if GetFileAttributesA("video_input.wmv")  != -1  { return 5; }
+    return 0;
+}
+
+
+// ----------------------------------------------------------------------------
+// Baked video cache (cache\<key>.c9v, made once by bake.exe)
+//
+// Instead of decoding + scaling a 4K clip every frame, the baker stored, for
+// every frame, ONLY the 16x16 tiles that really changed. Playback = read a few
+// KB per frame, patch those tiles into one framebuffer, repaint only the
+// changed rectangles. No decoder, no big buffers, no scaling.
+// ----------------------------------------------------------------------------
+fn str_len(p: *mut u8) -> i32 {
+    let mut n: i32 = 0;
+    while (p[n] as i32) != 0 { n += 1; }
+    return n;
+}
+
+fn hex_digit(v: u32, shift: i32) -> u8 {
+    let d: i32 = ((v >> shift) & 15) as i32;
+    if d < 10 { return (d + 48) as u8; }
+    return (d + 87) as u8;
+}
+
+fn append_hex32(dst: *mut u8, v: u32) {
+    let mut d: i32 = str_len(dst);
+    let mut sh: i32 = 28;
+    while sh >= 0 {
+        dst[d] = hex_digit(v, sh);
+        d += 1;
+        sh -= 4;
+    }
+    dst[d] = 0;
+}
+
+fn get_u32(b: *mut u8, off: i32) -> u32 {
+    return (b[off] as u32) | ((b[off + 1] as u32) << 8) | ((b[off + 2] as u32) << 16) | ((b[off + 3] as u32) << 24);
+}
+
+// File key: size + 3 x 64 KB samples. MUST stay identical to bake.C9S.
+fn file_key(path: *mut u8, out: *mut u32) -> i32 {
+    let null: *mut c_void = 0 as *mut c_void;
+    let h: *mut c_void = CreateFileA(path as &str, 0x80000000, 3, null, 3, 128, null);
+    if h == null { return 0; }
+    let sz64: *mut i64 = malloc(8);
+    sz64[0] = 0;
+    if GetFileSizeEx(h, sz64) == 0 {
+        CloseHandle(h);
+        free(sz64);
+        return 0;
+    }
+    let size: i64 = sz64[0];
+    if size <= 0 {
+        CloseHandle(h);
+        free(sz64);
+        return 0;
+    }
+    let mut a: u32 = 0x811C9DC5;
+    let mut b: u32 = 0x9E3779B1;
+    let mut s: i64 = size;
+    let mut k: i32 = 0;
+    while k < 8 {
+        let byte: u32 = (s & 255) as u32;
+        a = (a ^ byte) * 16777619;
+        b = (b * 31) + byte + 7;
+        s = s >> 8;
+        k += 1;
+    }
+    let buf: *mut u8 = malloc(65536);
+    let got: *mut u32 = malloc(4);
+    let mut part: i32 = 0;
+    while part < 3 {
+        let mut off: i64 = 0;
+        if part == 1 { off = size / 2; }
+        if part == 2 {
+            if size > 65536 { off = size - 65536; }
+        }
+        SetFilePointerEx(h, off, 0 as *mut i64, 0);
+        got[0] = 0;
+        ReadFile(h, buf, 65536, got, null);
+        let n: i32 = got[0] as i32;
+        let mut i: i32 = 0;
+        while i < n {
+            let v: u32 = buf[i] as u32;
+            a = (a ^ v) * 16777619;
+            b = (b * 31) + v + 7;
+            b = b ^ (b >> 15);
+            i += 1;
+        }
+        part += 1;
+    }
+    free(buf);
+    free(got);
+    free(sz64);
+    CloseHandle(h);
+    out[0] = a;
+    out[1] = b;
+    return 1;
+}
+
+fn rd_exact_fast(h: *mut c_void, buf: *mut u8, n: i32, got: *mut u32) -> i32 {
+    got[0] = 0;
+    let ok: i32 = ReadFile(h, buf, n as u32, got, 0 as *mut c_void);
+    let g: i32 = got[0] as i32;
+    if ok != 0 && g == n { return 1; }
+    return 0;
+}
+
+fn rd_exact(h: *mut c_void, buf: *mut u8, n: i32) -> i32 {
+    let got: *mut u32 = malloc(4);
+    let ok: i32 = rd_exact_fast(h, buf, n, got);
+    free(got);
+    return ok;
+}
+
+// Open cache for video_input.<kind>. bi[] receives the header:
+//  0=W 1=H 2=tile 3=fps*1000 4=frames 5=tilesX 6=tilesY 7=max_record
+//  8=records consumed 9=offset of record 1 10=records in file (frames+1)
+//  11=near(v2) or qstep(v3/v4) 12=version (2, 3, or 4)
+// Returns the file handle or null (no / unusable cache).
+fn baked_open(kind: i32, bi: *mut i32) -> *mut c_void {
+    let null: *mut c_void = 0 as *mut c_void;
+    let src: *mut u8 = malloc(32);
+    src[0] = 0;
+    if kind == 1 { lstrcatA(src, "video_input.mp4"); }
+    if kind == 2 { lstrcatA(src, "video_input.mov"); }
+    if kind == 3 { lstrcatA(src, "video_input.m4v"); }
+    if kind == 4 { lstrcatA(src, "video_input.avi"); }
+    if kind == 5 { lstrcatA(src, "video_input.wmv"); }
+    let key: *mut u32 = malloc(8);
+    let okk: i32 = file_key(src, key);
+    free(src);
+    if okk == 0 {
+        free(key);
+        return null;
+    }
+    let path: *mut u8 = malloc(300);
+    path[0] = 0;
+    lstrcatA(path, "cache\\");
+    append_hex32(path, key[0]);
+    append_hex32(path, key[1]);
+    lstrcatA(path, ".c9v");
+    // FILE_FLAG_SEQUENTIAL_SCAN = 0x08000000
+    let h: *mut c_void = CreateFileA(path as &str, 0x80000000, 3, null, 3, 0x08000000, null);
+    free(path);
+    if h == null || h == (0 - 1) as *mut c_void {
+        free(key);
+        return null;
+    }
+    let hdr: *mut u8 = malloc(64);
+    let mut good: i32 = rd_exact(h, hdr, 64);
+    let mut ver: u32 = 0;
+    if good != 0 {
+        if get_u32(hdr, 0) != 0x31563943 { good = 0; }
+        ver = get_u32(hdr, 4);
+        if ver != 2 && ver != 3 && ver != 4 { good = 0; }
+        if get_u32(hdr, 28) != key[0] { good = 0; }
+        if get_u32(hdr, 32) != key[1] { good = 0; }
+        let w: u32 = get_u32(hdr, 8);
+        let hh: u32 = get_u32(hdr, 12);
+        let t: u32 = get_u32(hdr, 16);
+        if w < 16 || w > 16384 || hh < 16 || hh > 16384 || t != 16 { good = 0; }
+        if get_u32(hdr, 24) < 2 { good = 0; }
+        if get_u32(hdr, 20) < 1000 { good = 0; }
+        if get_u32(hdr, 36) < 8 || get_u32(hdr, 36) > 200000000 { good = 0; }
+        if get_u32(hdr, 48) > 16 { good = 0; }
+    }
+    if good == 0 {
+        CloseHandle(h);
+        free(hdr);
+        free(key);
+        return null;
+    }
+    bi[0] = get_u32(hdr, 8) as i32;
+    bi[1] = get_u32(hdr, 12) as i32;
+    bi[2] = get_u32(hdr, 16) as i32;
+    bi[3] = get_u32(hdr, 20) as i32;
+    bi[4] = get_u32(hdr, 24) as i32;
+    bi[5] = (bi[0] + bi[2] - 1) / bi[2];
+    bi[6] = (bi[1] + bi[2] - 1) / bi[2];
+    bi[7] = get_u32(hdr, 36) as i32;
+    bi[8] = 0;
+    bi[9] = 64;
+    bi[10] = bi[4] + 1;
+    bi[11] = get_u32(hdr, 48) as i32;
+    if ver >= 3 && bi[11] < 1 { bi[11] = 1; }
+    bi[12] = ver as i32;
+    free(hdr);
+    free(key);
+    return h;
+}
+
+
+// Read + apply the next record via tile_codec (v2, v3, and v4).
+fn baked_step(h: *mut c_void, bi: *mut i32, brec: *mut u8, bfb: *mut u32, smin: *mut i32, smax: *mut i32, bdec: *mut c_void, bhead: *mut u8, bpos: *mut i64, bgot: *mut u32) -> i32 {
+    if bi[8] >= bi[10] {
+        // end of the loop-back record: rewind to record 1
+        SetFilePointerEx(h, bi[9] as i64, 0 as *mut i64, 0);
+        bi[8] = 1;
+    }
+    if rd_exact_fast(h, bhead, 8, bgot) == 0 {
+        return 0 - 1;
+    }
+    let size: i32 = get_u32(bhead, 0) as i32;
+    let count: i32 = get_u32(bhead, 4) as i32;
+    if size < 0 || size + 8 > bi[7] || count < 0 { return 0 - 1; }
+    if size > 0 {
+        if rd_exact_fast(h, brec, size, bgot) == 0 { return 0 - 1; }
+    }
+
+    let rc: i32 = c9v_dec_record(bdec, brec as *const u8, size, count, bfb, smin, smax);
+    if rc < 0 { return 0 - 1; }
+
+    if bi[8] == 0 {
+        // remember where record 1 starts (for the loop rewind)
+        bpos[0] = 0;
+        SetFilePointerEx(h, 0, bpos, 1);
+        bi[9] = bpos[0] as i32;
+    }
+    bi[8] = bi[8] + 1;
+    return count;
+}
+
+// Repaint. 1:1 (window == baked size) with few dirty rows: only the changed spans.
+// Otherwise (many dirty rows, scaled, or full != 0): single full-frame StretchDIBits.
+fn baked_present(hwnd: *mut c_void, rc: *mut i32, sbmi: *mut u32, bfb: *mut u32, bi: *mut i32, smin: *mut i32, smax: *mut i32, scratch: *mut u32, full: i32) {
+    let w: i32 = bi[0];
+    let h: i32 = bi[1];
+    let t: i32 = bi[2];
+    let tiles_x: i32 = bi[5];
+    let tiles_y: i32 = bi[6];
+    let got: i32 = GetClientRect(hwnd, rc);
+    if got != 0 {
+        let cw: i32 = rc[2] - rc[0];
+        let ch: i32 = rc[3] - rc[1];
+        let dc: *mut c_void = GetDC(hwnd);
+        if cw > 0 && ch > 0 && dc != 0 as *mut c_void {
+            SetStretchBltMode(dc, 3);
+            let mut dirty_rows: i32 = 0;
+            if cw == w && ch == h && full == 0 {
+                let mut ty0: i32 = 0;
+                while ty0 < tiles_y {
+                    if smin[ty0] <= smax[ty0] { dirty_rows += 1; }
+                    ty0 += 1;
+                }
+            }
+            if cw != w || ch != h || full != 0 || dirty_rows > 8 {
+                if cw != w || ch != h || full != 0 || dirty_rows > 0 {
+                    sbmi[1] = w as u32;
+                    sbmi[2] = (0 - h) as u32;
+                    StretchDIBits(dc, 0, 0, cw, ch, 0, 0, w, h, bfb, sbmi, 0, 0x00CC0020);
+                }
+            } else {
+                let mut ty: i32 = 0;
+                while ty < tiles_y {
+                    if smin[ty] <= smax[ty] {
+                        let x0: i32 = smin[ty] * t;
+                        let mut x1: i32 = (smax[ty] + 1) * t;
+                        if x1 > w { x1 = w; }
+                        let y0: i32 = ty * t;
+                        let mut y1: i32 = y0 + t;
+                        if y1 > h { y1 = h; }
+                        let sw: i32 = x1 - x0;
+                        let sh: i32 = y1 - y0;
+                        let mut r: i32 = 0;
+                        while r < sh {
+                            let mut c: i32 = 0;
+                            let srow: i32 = (y0 + r) * w + x0;
+                            let drow: i32 = r * sw;
+                            while c < sw {
+                                scratch[drow + c] = bfb[srow + c];
+                                c += 1;
+                            }
+                            r += 1;
+                        }
+                        sbmi[1] = sw as u32;
+                        sbmi[2] = (0 - sh) as u32;
+                        StretchDIBits(dc, x0, y0, sw, sh, 0, 0, sw, sh, scratch, sbmi, 0, 0x00CC0020);
+                    }
+                    ty += 1;
+                }
+            }
+        }
+        if dc != 0 as *mut c_void { ReleaseDC(hwnd, dc); }
+    }
+    let mut k: i32 = 0;
+    while k < tiles_y {
+        smin[k] = tiles_x;
+        smax[k] = 0 - 1;
+        k += 1;
+    }
+    return;
+}
+
+fn video_start(state: *mut u64, kind: i32, vw: i32, vh: i32) -> i32 {
+    let null: *mut c_void = 0 as *mut c_void;
+    let mut i: i32 = 0;
+    while i < 8 { state[i] = 0; i += 1; }
+    let mut wr: *mut c_void = null;
+    if kind == 1 { wr = wmf_reader_create("video_input.mp4", vw, vh); }
+    if kind == 2 { wr = wmf_reader_create("video_input.mov", vw, vh); }
+    if kind == 3 { wr = wmf_reader_create("video_input.m4v", vw, vh); }
+    if kind == 4 { wr = wmf_reader_create("video_input.avi", vw, vh); }
+    if kind == 5 { wr = wmf_reader_create("video_input.wmv", vw, vh); }
+    if wr == null {
+        log_msg("video: Media Foundation cannot open the file\n");
+        return 0;
+    }
+    wmf_reader_start(wr);
+    state[0] = wr as u64;    // reader handle
+    state[1] = 1;            // active
+    state[3] = 1;            // not ended
+    state[5] = c99s_time_ms() as u64;   // start time (first-frame watchdog)
+    log_msg("video: wmf started\n");
+    return 1;
+}
+
+fn video_pump(state: *mut u64, timeout_ms: i32) -> i32 {
+    let null: *mut c_void = 0 as *mut c_void;
+    let wr: *mut c_void = state[0] as *mut c_void;
+    if wr == null { return 0; }
+    if state[1] == 0 { return 0; }
+    let mut frame: *mut u8 = state[2] as *mut u8;
+    let got: i32 = wmf_reader_wait_frame(wr, &mut frame, timeout_ms);
+    if got != 0 {
+        state[2] = frame as u64;
+        if state[4] == 0 { log_msg("video: first frame decoded\n"); }
+        state[4] = 1; // got frame
+    } else if wmf_reader_is_eof(wr) != 0 {
+        // Worker thread died (codec missing / open failed) and queue is drained.
+        log_msg("video: decoder failed (no frames) - codec missing?\n");
+        state[3] = 0;
+    } else if state[4] == 0 {
+        if c99s_time_ms() - (state[5] as i32) > 20000 {
+            log_msg("video: no frame within 20 s, giving up\n");
+            state[3] = 0;
+        }
+    }
+    return got;
+}
+
+fn video_stop(state: *mut u64) {
+    let null: *mut c_void = 0 as *mut c_void;
+    let wr: *mut c_void = state[0] as *mut c_void;
+    if wr != null {
+        wmf_reader_destroy(wr);
+        state[0] = 0;
+    }
+    state[1] = 0;
+    state[2] = 0;
+    state[3] = 0;
+    state[4] = 0;
+}
+
+fn open_window() -> *mut c_void {
+    c99s_win_open("C99S Wallpaper Engine", 640, 360, 2);
+    return FindWindowA("C99S_DoomWindow", "C99S Wallpaper Engine");
+}
+
+// ----------------------------------------------------------------------------
+// Entry point
+// ----------------------------------------------------------------------------
+fn main() -> i32 {
+    SetProcessDPIAware();
+
+    // Single-instance guard
+    let null: *mut c_void = 0 as *mut c_void;
+    let mutex: *mut c_void = CreateMutexA(null, 0, "C99S_Wallpaper_Engine_SingleInstance_v1");
+    if mutex != null && (GetLastError() as i32) == 183 {
+        MessageBoxA(null, "C99S Wallpaper Engine is already running.", "C99S Wallpaper Engine", 64);
+        CloseHandle(mutex);
+        return 0;
+    }
+
+    set_exe_dir();
+    log_reset();
+
+    let screen_w: i32 = GetSystemMetrics(0);
+    let screen_h: i32 = GetSystemMetrics(1);
+
+    // Procedural aurora: 1280x720 (4x sharper than 360p, dithered, AA moon, ~6-8 ms on 8 threads)
+    let mut w: i32 = 1280;
+    let mut h: i32 = 720;
+    if screen_w > 0 && screen_w < 1280 && screen_h > 0 {
+        w = screen_w;
+        h = screen_h;
+    }
+
+    let mut hwnd: *mut c_void = open_window();
+    let rc: *mut i32 = malloc(16);
+    let psurf: *mut c_void = gfx_surface_create(w, h);
+    let fb: *mut u32 = gfx_surface_pixels(psurf);
+    let aurora: *mut c_void = gfx_aurora_create(w, h);
+
+    // Video mode (live bilinear WMF fallback)
+    let mut vw: i32 = 1280;
+    let mut vh: i32 = 720;
+    if screen_w >= 1920 && screen_h >= 1080 {
+        vw = 1920;
+        vh = 1080;
+    }
+    let vstate: *mut u64 = malloc(64);
+    let mut vi: i32 = 0;
+    while vi < 8 { vstate[vi] = 0; vi += 1; }
+    let mut video_on: i32 = 0;
+    let mut vflip: i32 = 0;
+    let mut video_period_us: i64 = 33333;
+    let video_kind: i32 = find_video();
+
+    // Baked cache (bake.exe): zero-copy DIBSection + BitBlt dirty bands
+    let mut baked_on: i32 = 0;
+    let bi: *mut i32 = malloc(64);
+    let mut bh: *mut c_void = 0 as *mut c_void;
+    let mut bdec: *mut c_void = 0 as *mut c_void;
+    let mut bsurf: *mut c_void = 0 as *mut c_void;
+    let mut bfb: *mut u32 = 0 as *mut u32;
+    let mut brec: *mut u8 = 0 as *mut u8;
+    let mut bsmin: *mut i32 = 0 as *mut i32;
+    let mut bsmax: *mut i32 = 0 as *mut i32;
+    let bhead: *mut u8 = malloc(8);
+    let bpos: *mut i64 = malloc(8);
+    let bgot: *mut u32 = malloc(4);
+    let ps_buf: *mut u32 = malloc(16);
+    let mut baked_t0_us: i64 = 0;
+    let mut baked_played: i64 = 0;
+    let mut baked_next_us: i64 = 0;
+    let mut baked_ready: i32 = 0;
+    let mut bsurf2: *mut c_void = 0 as *mut c_void;
+    let mut bfb2: *mut u32 = 0 as *mut u32;
+    let mut bsnap: *mut u32 = 0 as *mut u32;
+    let mut fade_left: i32 = 0;
+    let mut bpixels: i32 = 0;
+    let mut fade_ok: i32 = 0;
+    let mut baked_period_us: i64 = 33333;
+
+    if video_kind != 0 {
+        bh = baked_open(video_kind, bi);
+        if bh != 0 as *mut c_void {
+            let bw: i32 = bi[0];
+            let bhh: i32 = bi[1];
+            bsurf = gfx_surface_create(bw, bhh);
+            if bsurf != 0 as *mut c_void {
+                bfb = gfx_surface_pixels(bsurf);
+            }
+            // Second surface + snapshot: only used to dissolve the loop seam.
+            bpixels = bw * bhh;
+            bsurf2 = gfx_surface_create(bw, bhh);
+            if bsurf2 != 0 as *mut c_void {
+                bfb2 = gfx_surface_pixels(bsurf2);
+            }
+            bsnap = malloc(bpixels * 4);
+            if bsurf2 != 0 as *mut c_void && bpixels > 0 {
+                fade_ok = 1;
+            }
+            brec = malloc(bi[7] + 64);
+            bsmin = malloc(bi[6] * 4);
+            bsmax = malloc(bi[6] * 4);
+            let mut k: i32 = 0;
+            while k < bi[6] { bsmin[k] = bi[5]; bsmax[k] = 0 - 1; k += 1; }
+            let mut qarg: i32 = bi[11];
+            if bi[12] == 2 { qarg = 2 * bi[11] + 1; }
+            bdec = c9v_dec_new(bw, bhh, qarg);
+            if bdec != 0 as *mut c_void {
+                c9v_dec_set_version(bdec, bi[12]);
+            }
+            if bsurf == 0 as *mut c_void || bdec == 0 as *mut c_void || baked_step(bh, bi, brec, bfb, bsmin, bsmax, bdec, bhead, bpos, bgot) < 0 {
+                log_msg("video: baked cache is damaged - falling back to live decode (re-run bake.exe /f)\n");
+                if bdec != 0 as *mut c_void { c9v_dec_free(bdec); bdec = 0 as *mut c_void; }
+                if bsurf != 0 as *mut c_void { gfx_surface_destroy(bsurf); bsurf = 0 as *mut c_void; }
+                CloseHandle(bh);
+                bh = 0 as *mut c_void;
+            } else {
+                baked_on = 1;
+                baked_t0_us = gfx_qpc_us();
+                baked_next_us = baked_t0_us;
+                baked_period_us = (1000000000 as i64) / (bi[3] as i64);
+                log_msg("video: baked cache in use (DIBSection BitBlt + QPC pacing)\n");
+            }
+        } else {
+            log_msg("video: no baked cache for this file - live decode (heavy). Run bake.exe once.\n");
+        }
+    }
+    if video_kind != 0 && baked_on == 0 {
+        video_on = video_start(vstate, video_kind, vw, vh);
+        if video_on != 0 {
+            let dwp: *mut i32 = malloc(4);
+            let dhp: *mut i32 = malloc(4);
+            dwp[0] = 0;
+            dhp[0] = 0;
+            wmf_reader_get_dimensions(vstate[0] as *mut c_void, dwp, dhp);
+            if dwp[0] > 0 && dhp[0] > 0 {
+                vw = dwp[0];
+                vh = dhp[0];
+            }
+            free(dwp);
+            free(dhp);
+            vflip = wmf_reader_is_bottom_up(vstate[0] as *mut c_void);
+            let src_fps: f64 = wmf_reader_get_fps(vstate[0] as *mut c_void);
+            if src_fps > 1.0 {
+                video_period_us = (1000000.0 / src_fps) as i64;
+                if video_period_us < 8333 { video_period_us = 16666; }
+            }
+            println("C99S wallpaper: video mode (wmf bilinear)");
+        } else {
+            println("C99S wallpaper: video unavailable, procedural mode");
+        }
+    }
+
+    let vbmi: *mut u32 = make_bmi(vw, vh);
+    if vflip != 0 { vbmi[2] = vh as u32; }
+
+    // High-resolution timer so Sleep() is 1 ms accurate instead of ~15 ms.
+    timeBeginPeriod(1);
+    // Keep the frame thread ahead of background tasks (THREAD_PRIORITY_HIGHEST).
+    SetThreadPriority(GetCurrentThread(), 2);
+
+    // Power management: keep display on while wallpaper runs
+    SetThreadExecutionState(0x80000000); // ES_CONTINUOUS | ES_DISPLAY_REQUIRED
+
+    let mut embedded: i32 = 0;
+    let mut forced_window: i32 = 0;
+    if GetFileAttributesA("window_mode.flag") != -1 {
+        embedded = 0;
+        forced_window = 1;
+    } else {
+        embedded = embed_desktop(hwnd);
+    }
+    if embedded != 0 {
+        println("C99S wallpaper: desktop WorkerW mode");
+    } else {
+        println("C99S wallpaper: window fallback mode");
+    }
+
+    let start: i32 = c99s_time_ms();
+    let mut last_us: i64 = gfx_qpc_us();
+    let mut anim_time: f64 = 0.0;
+    let mut paused: i32 = 0;
+    let mut last_space: i32 = 0;
+    let mut last_esc: i32 = 0;
+    let mut last_shot: i32 = 0;
+    let mut fps_timer: i32 = start;
+    let mut last_watchdog: i32 = start;
+    let mut last_present: i32 = start;
+    let mut dirty: i32 = 1;
+    let mut frames: i32 = 0;
+    let mut running: i32 = 1;
+    let wr: *mut i32 = malloc(16);
+    let mut idle: i32 = 0;
+    let mut covered_since: i32 = 0;
+    let mut last_cover_check: i32 = start;
+    let mut next_frame_us: i64 = last_us;
+
+    while running != 0 {
+        if c99s_win_poll() == 0 && running != 0 {
+            log_line("watchdog: window lost, recreating\n", 34);
+            hwnd = open_window();
+            embedded = embed_desktop(hwnd);
+        }
+
+        let now: i32 = c99s_time_ms();
+        let now_us: i64 = gfx_qpc_us();
+        let mut dt: f64 = ((now_us - last_us) as f64) / 1000000.0;
+        last_us = now_us;
+        if dt > 0.1 { dt = 0.1; }
+        if dt < 0.0 { dt = 0.0; }
+
+        // Keep the layer attached and z-ordered under the icons.
+        if now - last_watchdog >= 2000 {
+            if IsWindow(hwnd) == 0 {
+                log_line("watchdog: window lost, recreating\n", 34);
+                hwnd = open_window();
+                embedded = embed_desktop(hwnd);
+            } else {
+                if forced_window == 0 {
+                    if reassert_embed(hwnd) == 0 {
+                        embedded = embed_desktop(hwnd);
+                    }
+                }
+            }
+            last_watchdog = now;
+        }
+
+        // Fullscreen / idle detection: pause rendering when a fullscreen
+        // game or app covers the desktop, or when on battery saver.
+        if now - last_cover_check >= 500 {
+            last_cover_check = now;
+            let mut covered: i32 = 0;
+            if GetFileAttributesA("auto_pause.flag") != -1 {
+                if GetSystemPowerStatus(ps_buf) != 0 {
+                    let battery_flag: i32 = (ps_buf[0] >> 8) & 0xFF;
+                    if (battery_flag & 0x08) != 0 { covered = 1; }
+                }
+                if covered == 0 {
+                    let fg: *mut c_void = GetForegroundWindow();
+                    if fg != null && fg != hwnd && fg != GetShellWindow() && fg != GetParent(hwnd) {
+                        if GetWindowRect(fg, wr) != 0 {
+                            if wr[0] <= 0 && wr[1] <= 0 && wr[2] >= screen_w && wr[3] >= screen_h {
+                                covered = 1;
+                            }
+                        }
+                    }
+                }
+            }
+            if covered != 0 {
+                if covered_since == 0 { covered_since = now; }
+                if idle == 0 && now - covered_since >= 1000 {
+                    idle = 1;
+                    log_msg("idle: desktop covered / battery saver, render paused\n");
+                }
+            } else {
+                covered_since = 0;
+                if idle != 0 {
+                    idle = 0;
+                    dirty = 1;
+                    log_msg("idle: desktop visible, resuming\n");
+                }
+            }
+        }
+
+        if embedded == 0 && GetForegroundWindow() == hwnd {
+            let esc: i32 = c99s_win_key(27);
+            if esc != 0 && last_esc == 0 { running = 0; }
+            last_esc = esc;
+
+            let space: i32 = c99s_win_key(32);
+            if space != 0 && last_space == 0 { paused = 1 - paused; dirty = 1; }
+            last_space = space;
+
+            let shot: i32 = c99s_win_key(123);
+            if shot != 0 && last_shot == 0 {
+                if baked_on != 0 {
+                    c99s_save_bmp("wallpaper_frame.bmp", bfb, bi[0], bi[1]);
+                } else if video_on != 0 && vstate[4] != 0 {
+                    let cur: *mut u8 = vstate[2] as *mut u8;
+                    c99s_save_bmp("wallpaper_frame.bmp", cur as *mut u32, vw, vh);
+                } else {
+                    c99s_save_bmp("wallpaper_frame.bmp", fb, w, h);
+                }
+                println("saved wallpaper_frame.bmp");
+            }
+            last_shot = shot;
+        }
+
+        let mut got_frame: i32 = 0;
+        if idle == 0 {
+            if baked_on != 0 {
+                let mut applied: i32 = 0;
+                if paused == 0 {
+                    let mut due_us: i64 = baked_t0_us + baked_played * baked_period_us;
+                    if now_us - due_us > 250000 {
+                        // Resync cleanly after stall/pause without burst catch-up
+                        baked_t0_us = now_us;
+                        baked_played = 0;
+                        due_us = now_us;
+                    }
+                    if baked_ready != 0 {
+                        // Already decoded during the previous period's idle time.
+                        baked_ready = 0;
+                        applied = 1;
+                        baked_played += 1;
+                        due_us = baked_t0_us + baked_played * baked_period_us;
+                    } else {
+                        let mut steps: i32 = 0;
+                        while now_us >= due_us && steps < 2 {
+                            let r: i32 = baked_step(bh, bi, brec, bfb, bsmin, bsmax, bdec, bhead, bpos, bgot);
+                            if r < 0 {
+                                log_msg("video: baked cache read error, switching to procedural scene\n");
+                                baked_on = 0;
+                                dirty = 1;
+                                steps = 99;
+                            } else {
+                                applied += 1;
+                                baked_played += 1;
+                                steps += 1;
+                                due_us = baked_t0_us + baked_played * baked_period_us;
+                            }
+                        }
+                    }
+                    baked_next_us = due_us;
+                }
+                if baked_on != 0 {
+                    if applied != 0 || dirty != 0 || now - last_present >= 2000 {
+                        let mut full: i32 = 0;
+                        if dirty != 0 || applied == 0 { full = 1; }
+                        gfx_dbg_idx(bi[8], bi[10]);
+                        // bi[8] is the NEXT record index: bi[10]-1 means the last
+                        // frame of the loop is on screen - remember it. bi[10] means
+                        // the loop-back cut is on screen - start dissolving it away.
+                        if fade_ok != 0 && bi[8] == bi[10] - 1 && fade_left == 0 {
+                            gfx_copy_px(bsnap, bfb as *const u32, bpixels);
+                        }
+                        if fade_ok != 0 && bi[8] == bi[10] {
+                            fade_left = 0;
+                        }
+                        if fade_ok != 0 && fade_left > 0 {
+                            gfx_mix_px(bfb2, bfb as *const u32, bsnap as *const u32, bpixels, 7 - fade_left, 6);
+                            gfx_surface_present_tiles(bsurf2, hwnd, bsmin as *const i32, bsmax as *const i32, bi[5], bi[6], bi[2], 1);
+                            fade_left -= 1;
+                        } else {
+                            gfx_surface_present_tiles(bsurf, hwnd, bsmin as *const i32, bsmax as *const i32, bi[5], bi[6], bi[2], full);
+                        }
+                        last_present = now;
+                        dirty = 0;
+                        frames += 1;
+                    }
+                }
+                // Decode the next record NOW: this period still has idle time left,
+                // so an expensive record never lands on the deadline.
+                if baked_on != 0 && paused == 0 && baked_ready == 0 {
+                    let r2: i32 = baked_step(bh, bi, brec, bfb, bsmin, bsmax, bdec, bhead, bpos, bgot);
+                    if r2 < 0 {
+                        log_msg("video: baked cache read error, switching to procedural scene\n");
+                        baked_on = 0;
+                        dirty = 1;
+                    } else {
+                        baked_ready = 1;
+                    }
+                }
+            }
+
+            if baked_on == 0 && video_on != 0 && paused == 0 {
+                got_frame = video_pump(vstate, 16);
+                if got_frame != 0 { dirty = 1; }
+                if vstate[3] == 0 {
+                    log_msg("video: decoder ended, procedural fallback\n");
+                    video_on = 0;
+                    dirty = 1;
+                }
+            }
+
+            if paused != 0 && now - last_present >= 1000 { dirty = 1; }
+
+            if baked_on != 0 {
+                dirty = 0;
+            } else if video_on != 0 {
+                if vstate[4] != 0 && dirty != 0 {
+                    let cur: *mut u8 = vstate[2] as *mut u8;
+                    present_frame(hwnd, rc, vbmi, cur as *mut u32, vw, vh);
+                    last_present = now;
+                    dirty = 0;
+                    frames += 1;
+                }
+            } else {
+                if paused == 0 {
+                    anim_time = anim_time + dt;
+                    gfx_aurora_render(aurora, fb, anim_time);
+                    gfx_surface_present_full(psurf, hwnd);
+                    last_present = now;
+                    dirty = 0;
+                    frames += 1;
+                } else if dirty != 0 {
+                    gfx_surface_present_full(psurf, hwnd);
+                    last_present = now;
+                    dirty = 0;
+                    frames += 1;
+                }
+            }
+
+            if now - fps_timer >= 1000 {
+                print("fps: ");
+                println(frames);
+                frames = 0;
+                fps_timer = now;
+            }
+        }
+
+        // Microsecond QPC frame pacing (smooth 30 fps without DwmFlush stalls)
+        if paused != 0 || idle != 0 {
+            c99s_sleep(100);
+            next_frame_us = gfx_qpc_us();
+        } else if baked_on != 0 {
+            // Sleep() alone can come back a full timer tick late (measured: a
+            // regular +13 ms hitch every ~230 ms). Sleep coarse, then spin the
+            // last few milliseconds on QPC, which is sub-microsecond accurate.
+            let wait_ms: i32 = ((baked_next_us - gfx_qpc_us()) / (1000 as i64)) as i32;
+            if wait_ms > 4 { c99s_sleep(wait_ms - 3); }
+            let mut spin: i32 = 0;
+            while spin < 20000 && (baked_next_us - gfx_qpc_us()) > 200 {
+                spin += 1;
+            }
+            if (baked_next_us - gfx_qpc_us()) > 200 { c99s_sleep(1); }
+        } else if video_on != 0 {
+            next_frame_us += video_period_us;
+            let cur_us: i64 = gfx_qpc_us();
+            if cur_us - next_frame_us > 100000 { next_frame_us = cur_us; }
+            let wait_ms: i32 = ((next_frame_us - cur_us) / (1000 as i64)) as i32;
+            if wait_ms > 2 { c99s_sleep(wait_ms - 1); }
+        } else {
+            // Procedural aurora at smooth 30 fps (33333 us)
+            next_frame_us += 33333;
+            let cur_us: i64 = gfx_qpc_us();
+            if cur_us - next_frame_us > 100000 { next_frame_us = cur_us; }
+            let wait_ms: i32 = ((next_frame_us - cur_us) / (1000 as i64)) as i32;
+            if wait_ms > 2 { c99s_sleep(wait_ms - 1); } else { c99s_sleep(1); }
+        }
+    }
+
+    video_stop(vstate);
+    if bdec != 0 as *mut c_void { c9v_dec_free(bdec); }
+    if bsurf != 0 as *mut c_void { gfx_surface_destroy(bsurf); }
+    if bh != 0 as *mut c_void { CloseHandle(bh); }
+    gfx_aurora_destroy(aurora);
+    gfx_surface_destroy(psurf);
+    free(bhead); free(bpos); free(bgot); free(ps_buf);
+    timeEndPeriod(1);
+    if mutex != null { CloseHandle(mutex); }
+    return 0;
+}
