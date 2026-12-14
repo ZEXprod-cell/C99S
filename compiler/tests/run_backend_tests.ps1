@@ -20,11 +20,14 @@ try {
 
     $src = Get-Content -Raw $Tmp
     $expected = @(
-        "uint8_t \* \* inout_frame",
-        "uint8_t \* \* \* frame"
+        "uint8_t * * inout_frame",
+        "uint8_t * * * frame",
+        "const uint8_t * data",
+        "uint8_t * const * cell",
+        "const uint8_t * * data"
     )
     foreach ($pattern in $expected) {
-        if ($src -notmatch $pattern) { Fail "missing generated type: $pattern" }
+        if (-not $src.Contains($pattern)) { Fail "missing generated type: $pattern" }
     }
 
     if (Get-Command gcc -ErrorAction SilentlyContinue) {

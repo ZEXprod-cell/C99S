@@ -1,7 +1,10 @@
-// Regression test: nested raw pointers must keep every '*'.
+// Regression test: nested raw pointers must keep every '*' and const qualifier.
 extern "C" {
     fn test_double(inout_frame: *mut *mut u8) -> i32;
     fn test_triple(frame: *mut *mut *mut u8) -> i32;
+    fn test_const(data: *const u8) -> i32;
+    fn test_const_ptr(cell: *const *mut u8) -> i32;
+    fn test_ptr_const(data: *mut *const u8) -> i32;
 }
 
 fn main() -> i32 {

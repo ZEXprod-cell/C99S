@@ -16,7 +16,7 @@ static void seterr(char*e,size_t n,const char*s){if(e&&n)snprintf(e,n,"C backend
 static const char*ctype_into(AstNode*t,char*out,size_t cap){
     char inner[256];
     const char*s=t&&t->text?t->text:"";
-    if(t&&t->tag==AST_TYPE_POINTER){ctype_into(t->first,inner,sizeof inner);snprintf(out,cap,"%s *",inner);return out;}
+    if(t&&t->tag==AST_TYPE_POINTER){ctype_into(t->first,inner,sizeof inner);if(t->text&&!strcmp(t->text,"const")){const char*star=strrchr(inner,'*');if(star){size_t pos=(size_t)(star-inner)+1;snprintf(out,cap,"%.*s const%s *",(int)pos,inner,star+1);}else snprintf(out,cap,"const %s *",inner);}else snprintf(out,cap,"%s *",inner);return out;}
     if(t&&t->tag==AST_TYPE_SLICE){ctype_into(t->first,inner,sizeof inner);snprintf(out,cap,"%s *",inner);return out;}
     if(!strcmp(s,"u32")){snprintf(out,cap,"uint32_t");return out;}
     if(!strcmp(s,"u64")){snprintf(out,cap,"uint64_t");return out;}
