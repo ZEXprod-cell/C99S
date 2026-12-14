@@ -8,11 +8,38 @@
 #include <stddef.h>
 
 static const char*envn[512],*envt[512];static int envs[512],envcount;
-static void envadd(const char*n,int isstr,const char*type){if(n&&envcount<512){envn[envcount]=n;envs[envcount]=isstr;envt[envcount++]=type?type:"int32_t";}}
+static char*dupstr(const char*s){size_t n=strlen(s)+1;char*p=(char*)malloc(n);if(p)memcpy(p,s,n);return p;}
+static void envadd(const char*n,int isstr,const char*type){if(n&&envcount<512){const char*d=type?dupstr(type):NULL;envn[envcount]=n;envs[envcount]=isstr;envt[envcount++]=d?d:"int32_t";}}
 static const char*envtype(AstNode*n){int i;if(n&&n->tag==AST_PATH_EXPR)for(i=envcount-1;i>=0;i--)if(!strcmp(envn[i],n->text?n->text:""))return envt[i];return NULL;}
 static int isstr(AstNode*n){int i;if(n&&n->tag==AST_LITERAL&&n->text&&n->text[0]=='"')return 1;if(n&&n->tag==AST_PATH_EXPR)for(i=envcount-1;i>=0;i--)if(!strcmp(envn[i],n->text?n->text:""))return envs[i];return 0;}
 static void seterr(char*e,size_t n,const char*s){if(e&&n)snprintf(e,n,"C backend: %s not implemented in MVP",s);}
-static const char*ctype(AstNode*t){static char ptr[128];const char*s=t&&t->text?t->text:"";if(t&&t->tag==AST_TYPE_POINTER){snprintf(ptr,sizeof ptr,"%s *",ctype(t->first));return ptr;}if(t&&t->tag==AST_TYPE_SLICE){snprintf(ptr,sizeof ptr,"%s *",ctype(t->first));return ptr;}if(!strcmp(s,"u32"))return "uint32_t";if(!strcmp(s,"u64"))return "uint64_t";if(!strcmp(s,"u16"))return "uint16_t";if(!strcmp(s,"u8"))return "uint8_t";if(!strcmp(s,"i32")||!strcmp(s,"int"))return "int32_t";if(!strcmp(s,"i64")||!strcmp(s,"usize"))return "int64_t";if(!strcmp(s,"i16"))return "int16_t";if(!strcmp(s,"i8"))return "int8_t";if(!strcmp(s,"c_char")||!strcmp(s,"char"))return "char";if(!strcmp(s,"c_void"))return "void";if(!strcmp(s,"f32")||!strcmp(s,"float"))return "float";if(!strcmp(s,"f64")||!strcmp(s,"double"))return "double";if(!strcmp(s,"bool"))return "bool";if(!strcmp(s,"void")||!strcmp(s,"()"))return "void";if(!strcmp(s,"String")||!strcmp(s,"str"))return "const char *";if(t&&t->tag==AST_TYPE_REF&&t->first&&t->first->text&&!strcmp(t->first->text,"str"))return "const char *";if(t&&t->tag==AST_TYPE_REF){snprintf(ptr,sizeof ptr,"%s *",ctype(t->first));return ptr;}if(t&&t->tag==AST_TYPE_PATH&&t->text&&!strcmp(t->text,"Gc")&&t->first&&t->first->first){const char*inner=ctype(t->first->first);snprintf(ptr,sizeof ptr,"%s *",inner);return ptr;}if(t&&t->tag==AST_TYPE_PATH&&t->text)return t->text;return "int32_t";}
+static const char*ctype_into(AstNode*t,char*out,size_t cap){
+    char inner[256];
+    const char*s=t&&t->text?t->text:"";
+    if(t&&t->tag==AST_TYPE_POINTER){ctype_into(t->first,inner,sizeof inner);snprintf(out,cap,"%s *",inner);return out;}
+    if(t&&t->tag==AST_TYPE_SLICE){ctype_into(t->first,inner,sizeof inner);snprintf(out,cap,"%s *",inner);return out;}
+    if(!strcmp(s,"u32")){snprintf(out,cap,"uint32_t");return out;}
+    if(!strcmp(s,"u64")){snprintf(out,cap,"uint64_t");return out;}
+    if(!strcmp(s,"u16")){snprintf(out,cap,"uint16_t");return out;}
+    if(!strcmp(s,"u8")){snprintf(out,cap,"uint8_t");return out;}
+    if(!strcmp(s,"i32")||!strcmp(s,"int")){snprintf(out,cap,"int32_t");return out;}
+    if(!strcmp(s,"i64")||!strcmp(s,"usize")){snprintf(out,cap,"int64_t");return out;}
+    if(!strcmp(s,"i16")){snprintf(out,cap,"int16_t");return out;}
+    if(!strcmp(s,"i8")){snprintf(out,cap,"int8_t");return out;}
+    if(!strcmp(s,"c_char")||!strcmp(s,"char")){snprintf(out,cap,"char");return out;}
+    if(!strcmp(s,"c_void")){snprintf(out,cap,"void");return out;}
+    if(!strcmp(s,"f32")||!strcmp(s,"float")){snprintf(out,cap,"float");return out;}
+    if(!strcmp(s,"f64")||!strcmp(s,"double")){snprintf(out,cap,"double");return out;}
+    if(!strcmp(s,"bool")){snprintf(out,cap,"bool");return out;}
+    if(!strcmp(s,"void")||!strcmp(s,"()")){snprintf(out,cap,"void");return out;}
+    if(!strcmp(s,"String")||!strcmp(s,"str")){snprintf(out,cap,"const char *");return out;}
+    if(t&&t->tag==AST_TYPE_REF&&t->first&&t->first->text&&!strcmp(t->first->text,"str")){snprintf(out,cap,"const char *");return out;}
+    if(t&&t->tag==AST_TYPE_REF){ctype_into(t->first,inner,sizeof inner);snprintf(out,cap,"%s *",inner);return out;}
+    if(t&&t->tag==AST_TYPE_PATH&&t->text&&!strcmp(t->text,"Gc")&&t->first&&t->first->first){ctype_into(t->first->first,inner,sizeof inner);snprintf(out,cap,"%s *",inner);return out;}
+    if(t&&t->tag==AST_TYPE_PATH&&t->text){snprintf(out,cap,"%s",t->text);return out;}
+    snprintf(out,cap,"int32_t");return out;
+}
+static const char*ctype(AstNode*t){char buf[256];char*p;ctype_into(t,buf,sizeof buf);p=dupstr(buf);return p?p:"int32_t";}
 static AstNode*backend_root;static AstNode*find_enum(const char*name){AstNode*n;for(n=backend_root?backend_root->first:NULL;n;n=n->next)if(n->tag==AST_ENUM_DECL&&n->text&&name&&!strcmp(n->text,name))return n;return NULL;}static AstNode*find_variant(const char*owner,const char*name,int*tag){AstNode*en=find_enum(owner),*v;int i=0;for(v=en?en->first:NULL;v;v=v->next,i++)if(v->text&&name&&!strcmp(v->text,name)){if(tag)*tag=i;return v;}return NULL;}static int enum_has_payload(const char*owner){AstNode*en=find_enum(owner),*v;for(v=en?en->first:NULL;v;v=v->next)if(v->first)return 1;return 0;}static const char*owner_text(const char*s){static char b[64];const char*q=s?strstr(s,"::"):NULL;size_t z;if(!q)return NULL;z=(size_t)(q-s);if(z>=sizeof b)z=sizeof b-1;memcpy(b,s,z);b[z]=0;return b;}static void expr(AstNode*n,FILE*f,int*bad,char*e,size_t ec);
 static const char*expr_ctype(AstNode*n){if(!n)return "int32_t";if(n->tag==AST_LITERAL&&n->text&&n->text[0]=='"')return "const char *";if(n->tag==AST_LITERAL&&n->text&&(!strcmp(n->text,"true")||!strcmp(n->text,"false")))return "bool";if(n->tag==AST_PATH_EXPR){const char*t=envtype(n);return t?t:"int32_t";}if(n->tag==AST_UNARY&&n->text&&!strcmp(n->text,"*")){const char*t=expr_ctype(n->first);static char deref[128];size_t z=strlen(t);if(z>2&&!strcmp(t+z-2," *")){memcpy(deref,t,z-2);deref[z-2]=0;return deref;}return "int32_t";}if(n->tag==AST_STRUCT_LITERAL&&n->first&&n->first->text)return n->first->text;return "int32_t";}
 static const char*binop(AstNode*n){const char*s=n->text?n->text:"+";return s;}

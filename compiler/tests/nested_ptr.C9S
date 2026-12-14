@@ -1,0 +1,11 @@
+// Regression test: nested raw pointers must keep every '*'.
+extern "C" {
+    fn test_double(inout_frame: *mut *mut u8) -> i32;
+    fn test_triple(frame: *mut *mut *mut u8) -> i32;
+}
+
+fn main() -> i32 {
+    let mut frame: *mut u8 = 0 as *mut u8;
+    test_double(&mut frame);
+    return 0;
+}
