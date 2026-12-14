@@ -13,10 +13,11 @@ static void envadd(const char*n,int isstr,const char*type){if(n&&envcount<512){c
 static const char*envtype(AstNode*n){int i;if(n&&n->tag==AST_PATH_EXPR)for(i=envcount-1;i>=0;i--)if(!strcmp(envn[i],n->text?n->text:""))return envt[i];return NULL;}
 static int isstr(AstNode*n){int i;if(n&&n->tag==AST_LITERAL&&n->text&&n->text[0]=='"')return 1;if(n&&n->tag==AST_PATH_EXPR)for(i=envcount-1;i>=0;i--)if(!strcmp(envn[i],n->text?n->text:""))return envs[i];return 0;}
 static void seterr(char*e,size_t n,const char*s){if(e&&n)snprintf(e,n,"C backend: %s not implemented in MVP",s);}
+static void ctype_ptr_into(const char*inner,int is_const,char*out,size_t cap){if(!is_const){snprintf(out,cap,"%s *",inner);return;}else{const char*star=strrchr(inner,'*');if(star){size_t pos=(size_t)(star-inner)+1;snprintf(out,cap,"%.*s const%s *",(int)pos,inner,star+1);}else snprintf(out,cap,"const %s *",inner);}}
 static const char*ctype_into(AstNode*t,char*out,size_t cap){
     char inner[256];
     const char*s=t&&t->text?t->text:"";
-    if(t&&t->tag==AST_TYPE_POINTER){ctype_into(t->first,inner,sizeof inner);if(t->text&&!strcmp(t->text,"const")){const char*star=strrchr(inner,'*');if(star){size_t pos=(size_t)(star-inner)+1;snprintf(out,cap,"%.*s const%s *",(int)pos,inner,star+1);}else snprintf(out,cap,"const %s *",inner);}else snprintf(out,cap,"%s *",inner);return out;}
+    if(t&&t->tag==AST_TYPE_POINTER){ctype_into(t->first,inner,sizeof inner);ctype_ptr_into(inner,t->text&&!strcmp(t->text,"const"),out,cap);return out;}
     if(t&&t->tag==AST_TYPE_SLICE){ctype_into(t->first,inner,sizeof inner);snprintf(out,cap,"%s *",inner);return out;}
     if(!strcmp(s,"u32")){snprintf(out,cap,"uint32_t");return out;}
     if(!strcmp(s,"u64")){snprintf(out,cap,"uint64_t");return out;}
@@ -34,7 +35,7 @@ static const char*ctype_into(AstNode*t,char*out,size_t cap){
     if(!strcmp(s,"void")||!strcmp(s,"()")){snprintf(out,cap,"void");return out;}
     if(!strcmp(s,"String")||!strcmp(s,"str")){snprintf(out,cap,"const char *");return out;}
     if(t&&t->tag==AST_TYPE_REF&&t->first&&t->first->text&&!strcmp(t->first->text,"str")){snprintf(out,cap,"const char *");return out;}
-    if(t&&t->tag==AST_TYPE_REF){ctype_into(t->first,inner,sizeof inner);snprintf(out,cap,"%s *",inner);return out;}
+    if(t&&t->tag==AST_TYPE_REF){ctype_into(t->first,inner,sizeof inner);ctype_ptr_into(inner,!(t->text&&!strcmp(t->text,"mut")),out,cap);return out;}
     if(t&&t->tag==AST_TYPE_PATH&&t->text&&!strcmp(t->text,"Gc")&&t->first&&t->first->first){ctype_into(t->first->first,inner,sizeof inner);snprintf(out,cap,"%s *",inner);return out;}
     if(t&&t->tag==AST_TYPE_PATH&&t->text){snprintf(out,cap,"%s",t->text);return out;}
     snprintf(out,cap,"int32_t");return out;

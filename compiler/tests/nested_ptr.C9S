@@ -5,6 +5,8 @@ extern "C" {
     fn test_const(data: *const u8) -> i32;
     fn test_const_ptr(cell: *const *mut u8) -> i32;
     fn test_ptr_const(data: *mut *const u8) -> i32;
+    fn test_ref(value: &u8) -> i32;
+    fn test_ref_mut(value: &mut u8) -> i32;
 }
 
 fn main() -> i32 {

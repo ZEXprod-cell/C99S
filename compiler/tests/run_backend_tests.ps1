@@ -24,7 +24,9 @@ try {
         "uint8_t * * * frame",
         "const uint8_t * data",
         "uint8_t * const * cell",
-        "const uint8_t * * data"
+        "const uint8_t * * data",
+        "test_ref(const uint8_t * value)",
+        "test_ref_mut(uint8_t * value)"
     )
     foreach ($pattern in $expected) {
         if (-not $src.Contains($pattern)) { Fail "missing generated type: $pattern" }
