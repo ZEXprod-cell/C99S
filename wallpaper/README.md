@@ -1,8 +1,5 @@
 # C99S Wallpaper Engine — Standalone (FFmpeg-Free)
 
-> В этом срезе исходников нет `gui/main.c`, поэтому `wallpaper_manager.exe`
-> не собирается: `build_mingw.cmd` пропускает этот шаг.
-
 Media Foundation (WMF) is the **sole** video decoder. There is no ffmpeg / ffprobe
 dependency anywhere in the source tree, and zero `ffmpeg`/`ffprobe` strings appear
 in any produced `.exe`.
@@ -24,14 +21,16 @@ From the `wallpaper/` directory, run `build_mingw.cmd`:
 ```
 
 The script:
-1. Runs `c99s.exe build wallpaper.C9S --emit-c` → `build/wallpaper_gen.c`
-   (`c99s.exe` is run under Wine on Linux hosts.)
-2. Compiles `wallpaper_gen.c` + `runtime/c99s_rt.c` + `wmf_reader.c` into the
-   GUI and console wallpaper exes.
-3. Compiles `gui/main.c` into `wallpaper_manager.exe`.
-4. Verifies each output binary contains no ffmpeg/ffprobe strings.
+1. Runs `c99s.exe build <file>.C9S --emit-c` for `wallpaper.C9S`, `src/seam.C9S`,
+   `thumbgen.C9S` and `bake.C9S` → C sources in `build/`.
+2. Compiles `wallpaper_gen.c` + `runtime/c99s_rt.c` + `wmf_reader.c` (plus
+   `tile_codec.c`, `gfx_present.c`) into `wallpaper.exe` and `wallpaper_console.exe`.
+3. Compiles `thumbgen.C9S` into `thumbgen.exe` and `bake.C9S` into `bake.exe`.
+4. Compiles `gui/main.c` into `wallpaper_manager.exe`.
+5. Copies the built `.exe` files into `wallpaper/` and verifies that none of them
+   contains ffmpeg/ffprobe strings.
 
-Required libs (linked): `mfplat mfuuid mfreadwrite ole32 oleaut32 uuid user32 gdi32 advapi32 shell32 shlwapi dwmapi powrprof`.
+Required libs (linked): `mfplat mfuuid mfreadwrite ole32 oleaut32 uuid user32 gdi32 advapi32 shell32 shlwapi dwmapi powrprof winmm`.
 
 ## WMF is the only decoder
 

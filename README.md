@@ -34,6 +34,8 @@ Media Foundation API и открытые форматы. Рендеринг сц
 - Пауза рендера, когда рабочего стола не видно (полноэкранное приложение) или
   включён режим экономии энергии.
 - `thumbgen.exe` генерирует обложки для библиотеки видео (640×360 BMP).
+- `wallpaper_manager.exe` (`gui/main.c`) — нативный Win32 GUI-менеджер библиотеки
+  обоев: превью, добавление и удаление роликов, запуск обоев и режимы масштабирования.
 - `window_mode.flag` — запуск в обычном окне вместо встраивания в рабочий стол.
 
 ## Что в репозитории
@@ -43,7 +45,8 @@ Media Foundation API и открытые форматы. Рендеринг сц
 | `compiler/` | компилятор: лексер, парсер, typecheck, borrow checker, MIR и C-бэкенд |
 | `tools/` | `c99s` (CLI) и `c99s-check` (проверка `.C9S`) |
 | `build_compiler.ps1` | сборка `c99s.exe` и `build\c99s-check.exe` через GCC |
-| `wallpaper/` | движок: `wallpaper.C9S`, `wmf_reader.c`, `tile_codec.c`, `gfx_present.c`, `telemetry.c`, `bake.C9S`, `thumbgen.C9S`, `build_mingw.cmd` |
+| `wallpaper/` | движок: `wallpaper.C9S`, `wmf_reader.c`, `tile_codec.c`, `gfx_present.c`, `telemetry.c`, `bake.C9S`, `thumbgen.C9S`, `src/seam.C9S`, `build_mingw.cmd` |
+| `wallpaper/gui/` | `main.c` — исходник нативного GUI-менеджера `wallpaper_manager.exe` |
 | `runtime/` | `c99s_rt.c` / `c99s_rt.h` — Win32-рантайм C99S (окно, ввод, BMP) |
 | `stdlib/` | `types.c99s` — каталог сигнатур stdlib |
 
@@ -90,8 +93,7 @@ build_mingw.cmd
    в C (`--emit-c`) в `build\`;
 2. компилирует `wallpaper.exe` (GUI), `wallpaper_console.exe` (консоль),
    `thumbgen.exe`, `bake.exe`;
-3. если рядом есть `gui\main.c` — собирает `wallpaper_manager.exe`
-   (в этом срезе исходников `gui\main.c` нет, шаг пропускается);
+3. собирает `wallpaper_manager.exe` (GUI-менеджер библиотеки) из `gui\main.c`;
 4. копирует готовые `.exe` в `wallpaper\`.
 
 ## Запуск
@@ -150,8 +152,8 @@ bake.exe /m:2 /fps:30 /res:2560x1440 /f
 - Один основной монитор; multi-monitor spanning не реализован.
 - WMF не открывает WebM/MKV/GIF — такие файлы нужно перекодировать в MP4
   (H.264). HEVC/H.265 требует установленного «HEVC Video Extensions».
-- Исходники GUI-менеджера (`gui/main.c`) и готовые бинарники в этот репозиторий
-  не входят.
+- Готовые бинарники в этот репозиторий не входят — только исходники. Сборки
+  публикуются в разделе [Releases](../../releases).
 
 ## Автор
 
